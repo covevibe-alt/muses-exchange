@@ -14,9 +14,10 @@ live-score optimisation rather than the only thing holding the pool up.
 
 Run by .github/workflows/ucl-results.yml. No API key required. Safe by design:
 
-  * Fetched in MONTH windows: ESPN answers a date range it considers too wide
-    with an empty event list rather than an error, which is indistinguishable
-    from "nothing scheduled".
+  * Fetched ONE DAY AT A TIME: ESPN answers `dates=YYYYMMDD-YYYYMMDD` with 400,
+    so a range is not an option. The days worth asking about are the ones near
+    now, the ones already in the file, and — once a day — every day left in the
+    season, which is what puts a matchday six weeks out on the page at all.
   * New fetches are MERGED into the existing file by event id, so a partial or
     flaky response can never clobber previously fetched matches.
   * If the fetch fails outright, the script exits 0 without touching the files
@@ -54,6 +55,9 @@ STAGE_PATTERNS = [
 ]
 LEG_RE = re.compile(r"leg\s*([12])\b|\b([12])(?:st|nd)\s*leg", re.I)
 MATCHDAY_RE = re.compile(r"matchday\s*(\d+)", re.I)
+
+# How stale the forward sweep may get before a run redoes it.
+SWEEP_EVERY_HOURS = 20
 PLACEHOLDER_RE = re.compile(r"winner|runner|loser|\btbd\b|to be determined", re.I)
 
 
@@ -298,12 +302,35 @@ def parse_event(event):
     }
 
 
-def load_existing():
+def load_payload():
+    """The committed file as written, or {} if it is missing or unreadable."""
     try:
         with open(JSON_PATH, encoding="utf-8") as fh:
-            return {m["id"]: m for m in json.load(fh).get("matches", [])}
-    except (OSError, ValueError, KeyError):
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
         return {}
+
+
+def load_existing():
+    return {m["id"]: m for m in load_payload().get("matches") or [] if m.get("id")}
+
+
+def due_for_forward_sweep(payload, now):
+    """Has it been long enough since the last sweep to the end of the season?
+
+    The sweep is ~190 calls, so it runs about once a day rather than on all 48
+    of the day's runs. Keyed off a stamp in the file rather than the clock or
+    the cron schedule, so a missed or failed run simply makes the next one due.
+    """
+    stamp = payload.get("sweptAt")
+    if not stamp:
+        return True
+    try:
+        last = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return now - last >= timedelta(hours=SWEEP_EVERY_HOURS)
 
 
 def parse_all(payload):
@@ -332,7 +359,8 @@ def main():
         print(f"bare scoreboard: {len(payload.get('events') or [])} events, {len(got)} parsed")
         parsed.extend(got)
 
-    existing = load_existing()
+    prev = load_payload()
+    existing = {m["id"]: m for m in prev.get("matches") or [] if m.get("id")}
     now = datetime.now(timezone.utc)
     days = set()
 
@@ -344,6 +372,22 @@ def main():
     # Always re-check the days around now: live matches and ones that have just
     # finished are the whole point of running every half hour.
     days |= {f"{now + timedelta(days=d):%Y%m%d}" for d in range(-7, 8)}
+
+    # Reach the rest of the season about once a day. Without this the horizon
+    # is a week: the window above sees 7 days out, and the line below only
+    # re-reads days ALREADY in the file, so a matchday further out never enters
+    # it — and a day that never enters cannot be one of the days kept
+    # refreshed. That circle is why the page stopped dead after the next
+    # matchday with MD7 and MD8 six weeks away.
+    swept = due_for_forward_sweep(prev, now)
+    if swept:
+        season_end = datetime(now.year + 1 if now.month >= 7 else now.year,
+                              6, 15, tzinfo=timezone.utc)
+        cursor = now
+        while cursor <= season_end:
+            days.add(f"{cursor:%Y%m%d}")
+            cursor += timedelta(days=1)
+        print(f"forward sweep: through {season_end:%Y-%m-%d}")
 
     # Keep every fixture we already know about refreshed — that set is exactly
     # the days this competition plays on, learned rather than guessed.
@@ -392,6 +436,12 @@ def main():
         "fetchedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "matches": matches,
     }
+    # Carry the old stamp forward on a run that did not sweep, so one sweep a
+    # day is kept rather than restarted. A sweep whose run bails out before
+    # this point leaves the old stamp in place and stays due.
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ") if swept else prev.get("sweptAt")
+    if stamp:
+        data["sweptAt"] = stamp
     JSON_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
                          encoding="utf-8")
     JS_PATH.write_text("window.UCL_DATA = "
