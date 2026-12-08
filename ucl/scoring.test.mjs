@@ -255,5 +255,72 @@ eq('goal fests counted for Brave', gfRows.find((r) => r.name === 'Brave').goalfe
 eq('goal fests zero for Safe', gfRows.find((r) => r.name === 'Safe').goalfests, 0);
 eq('one bonus outranks a whole matchday', gfRows[0].name, 'Brave');
 
+/* ── the rounds nobody has scored yet ───────────────────────────────────
+ * The pool has only ever run through a league phase. PO, QF and SF exist in
+ * MULT and TIE_BONUS but no test had ever put a match in one, so a wrong
+ * multiplier would first show up as wrong points in February. These use the
+ * real 2026/27 knockout dates from UEFA's calendar.
+ */
+console.log('10. Knockout rounds: multipliers and tie bonuses');
+const K = (id, stage, date, leg, h, a, hs, as) => ({
+  id, stage, date, leg, matchday: null, home: h, away: a, hs, as,
+  state: 'post', completed: true, so: null, decidedBy: 'REGULAR', scorers: null,
+  venue: '', city: '', winner: hs > as ? 'home' : hs < as ? 'away' : 'draw',
+  advances: null,
+});
+const CHE = T('5', 'Chelsea'), PSG = T('6', 'PSG'), LIV = T('7', 'Liverpool'), POR = T('8', 'Porto');
+
+// One two-legged tie per round, on the dates those rounds are actually played.
+C.state.matches = [
+  // Play-offs, 16 + 23 Feb: Arsenal 1-0, Bayern 1-2 -> Arsenal through 3-1
+  K('po1', 'PO',  '2027-02-16T20:00Z', 1, ARS, BAY, 1, 0),
+  K('po2', 'PO',  '2027-02-23T20:00Z', 2, BAY, ARS, 1, 2),
+  // Quarters, 6 + 13 Apr: Real 2-2, Inter 0-1 -> Real through 3-2
+  K('qf1', 'QF',  '2027-04-06T20:00Z', 1, RMA, INT, 2, 2),
+  K('qf2', 'QF',  '2027-04-13T20:00Z', 2, INT, RMA, 0, 1),
+  // Semis, 27 Apr + 4 May: Chelsea 0-1, PSG 1-1 -> PSG through 2-1
+  K('sf1', 'SF',  '2027-04-27T20:00Z', 1, CHE, PSG, 0, 1),
+  K('sf2', 'SF',  '2027-05-04T20:00Z', 2, PSG, CHE, 1, 1),
+  // A second R16 tie that goes to penalties after a level aggregate
+  K('r1',  'R16', '2027-03-09T20:00Z', 1, LIV, POR, 1, 0),
+  { ...K('r2', 'R16', '2027-03-16T20:00Z', 2, POR, LIV, 1, 0),
+    so: { h: 5, a: 4 }, decidedBy: 'PENS', advances: 'home' },
+];
+C.buildTies();
+C.state.dbMatches = new Map();
+
+const kid = (id) => C.state.matches.find((m) => m.id === id);
+eq('PO ×2: exact = 10',  C.matchPoints({ h: 1, a: 0 }, kid('po1')), C.SCORING.exact * 2);
+eq('QF ×3: exact = 15',  C.matchPoints({ h: 2, a: 2 }, kid('qf1')), C.SCORING.exact * 3);
+eq('QF ×3: goal diff = 9', C.matchPoints({ h: 1, a: 2 }, kid('qf2')), C.SCORING.diff * 3);
+eq('SF ×4: exact = 20',  C.matchPoints({ h: 0, a: 1 }, kid('sf1')), C.SCORING.exact * 4);
+eq('SF ×4: outcome only = 8', C.matchPoints({ h: 0, a: 3 }, kid('sf1')), C.SCORING.outcome * 4);
+eq('multipliers climb PO→FINAL', [C.MULT.PO, C.MULT.R16, C.MULT.QF, C.MULT.SF, C.MULT.FINAL], [2, 2, 3, 4, 5]);
+
+const tieOf = (stage) => [...C.state.ties.values()].find((t) => t.stage === stage);
+for (const [stage, legs, winner, agg] of [
+  ['PO',  ['po1', 'po2'], '1', [3, 1]],   // Arsenal 3-1 on aggregate
+  ['QF',  ['qf1', 'qf2'], '3', [3, 2]],   // Real 3-2
+  ['SF',  ['sf1', 'sf2'], '6', [1, 2]],   // PSG through 2-1; agg reads Chelsea-first
+]) {
+  const t = tieOf(stage);
+  eq(`${stage}: paired into 2 legs`, t.legs.map((m) => m.id), legs);
+  eq(`${stage}: aggregate`, [C.tieAgg(t).a, C.tieAgg(t).b], agg);
+  eq(`${stage}: right team through`, C.tieWinnerId(t), winner);
+  eq(`${stage}: pick only counts on leg 2`, [C.tieOfSecondLeg(kid(legs[0])), C.tieOfSecondLeg(kid(legs[1]))?.key],
+     [null, t.key]);
+}
+eq('PO tie bonus is +4', C.TIE_BONUS.PO, 4);
+eq('QF tie bonus is +6', C.TIE_BONUS.QF, 6);
+eq('SF tie bonus is +8', C.TIE_BONUS.SF, 8);
+
+// A tie level on aggregate is settled by the shootout, not by away goals —
+// UEFA dropped the away-goals rule in 2021.
+const pens = tieOf('R16');
+eq('level on aggregate 1-1', [C.tieAgg(pens).a, C.tieAgg(pens).b], [1, 1]);
+eq('shootout decides who goes through', C.tieWinnerId(pens), '8');
+eq('backing the shootout winner pays', C.tieBonus(pens, { advances: 'home' }), C.TIE_BONUS.R16);
+eq('backing the team that lost on pens pays nothing', C.tieBonus(pens, { advances: 'away' }), 0);
+
 console.log(`\n${fail === 0 ? '✅' : '❌'} ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

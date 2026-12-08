@@ -1,0 +1,56 @@
+# Runs the UCL pool's own tests. They existed before this workflow but nothing
+# ever ran them, so a break was only ever found by someone noticing wrong
+# points. That matters most for the knockout rounds: nothing in PO/R16/QF/SF
+# gets exercised by real traffic until February, and a wrong stage silently
+# changes every multiplier.
+name: UCL tests
+
+on:
+  pull_request:
+    paths:
+      - 'ucl/**'
+      - 'app/ucl-fetch.py'
+      - '.github/workflows/ucl-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ucl/**'
+      - 'app/ucl-fetch.py'
+      - '.github/workflows/ucl-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ucl-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Scoring, parsing, the league table and the full ranking, pulled out of
+      # index.html by the test itself — there is nothing to build or install.
+      - name: Scoring and parsing
+        run: node ucl/scoring.test.mjs
+
+      # Stage and leg classification for every knockout round, both from ESPN
+      # labels and from the date fallback, against the real 2026/27 calendar.
+      - name: Knockout ingest
+        run: python3 -I app/ucl-fetch-knockout.test.py
+
+      # The results bot's day selection: that one run a day reaches the end of
+      # the season and the rest stay cheap. Stubs ESPN out; makes no requests.
+      - name: Fetcher day selection
+        run: python3 -I app/ucl-fetch-sweep.test.py
