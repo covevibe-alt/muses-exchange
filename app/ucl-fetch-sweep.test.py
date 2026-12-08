@@ -1,8 +1,12 @@
 import importlib.util, json, pathlib, shutil, sys, tempfile
 from datetime import datetime, timezone
 
-SRC = '/home/user/muses-exchange/app/ucl-fetch.py'
-REAL = '/home/user/muses-exchange/app/ucl-data.json'
+# Resolved from this file's own location, not the working directory: these
+# were absolute paths from the machine the test was written on, which worked
+# there and nowhere else.
+_HERE = pathlib.Path(__file__).resolve().parent
+SRC = str(_HERE / 'ucl-fetch.py')
+REAL = str(_HERE / 'ucl-data.json')
 
 def load(tmp, seed_stamp):
     spec = importlib.util.spec_from_file_location(f'f{id(tmp)}', SRC)

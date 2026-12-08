@@ -20,9 +20,12 @@ calendar, so they check the fallback against the season it will actually run
 in rather than against a generic one.
 """
 import importlib.util
+import pathlib
 import sys
 
-spec = importlib.util.spec_from_file_location("uclfetch", "app/ucl-fetch.py")
+# Relative to this file, so the test runs from any working directory.
+_SRC = pathlib.Path(__file__).resolve().parent / "ucl-fetch.py"
+spec = importlib.util.spec_from_file_location("uclfetch", _SRC)
 F = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(F)
 
