@@ -1,6 +1,6 @@
 {
-  "calibratedAt": "2026-12-21",
-  "calibratedAtUtc": "2026-12-21T15:12:25Z",
+  "calibratedAt": "2026-12-22",
+  "calibratedAtUtc": "2026-12-22T00:31:12Z",
   "description": "Per-artist monthlyListeners/followers ratio.",
   "source": "kworb.net listeners table + Spotify Web API followers",
   "defaultRatio": 1.699,
